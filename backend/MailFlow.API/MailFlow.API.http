@@ -1,0 +1,6 @@
+@MailFlow.API_HostAddress = http://localhost:5010
+
+GET {{MailFlow.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

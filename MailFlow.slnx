@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="backend/MailFlow.API/MailFlow.API.csproj" />
+  <Project Path="backend/MailFlow.Business/MailFlow.Business.csproj" />
+  <Project Path="backend/MailFlow.Core/MailFlow.Core.csproj" />
+  <Project Path="backend/MailFlow.DataAccess/MailFlow.DataAccess.csproj" />
+  <Project Path="backend/MailFlow.Entities/MailFlow.Entities.csproj" />
+  <Project Path="backend/MailFlow.Tests/MailFlow.Tests.csproj" />
+</Solution>
