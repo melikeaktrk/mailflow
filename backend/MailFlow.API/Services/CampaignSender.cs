@@ -80,7 +80,8 @@ public sealed class CampaignSender(
                         configuration.GetValue("Smtp:SkipCertificateRevocationCheck", false));
                     await client.ConnectAsync(account.SmtpHost, account.SmtpPort,
                         SmtpConnectionOptions.Resolve(account.SmtpPort, account.EnableSsl), cancellationToken);
-                    await client.AuthenticateAsync(account.SmtpUsername, _protector.Unprotect(account.SmtpPasswordEncrypted), cancellationToken);
+                    await SmtpConnectionOptions.AuthenticateAsync(client, account.SmtpHost, account.SmtpUsername,
+                        _protector.Unprotect(account.SmtpPasswordEncrypted), cancellationToken);
                     var message = new MimeMessage();
                     message.From.Add(new MailboxAddress(account.SenderName, account.SenderEmail));
                     message.To.Add(MailboxAddress.Parse(recipient.Email));
@@ -113,8 +114,8 @@ public sealed class CampaignSender(
                     recipient.RetryCount++;
                     recipient.ErrorMessage = DescribeFailure(exception);
                     if (attempt == 1)
-                        logger.LogWarning("SMTP delivery failed for campaign {CampaignId}, recipient {RecipientId}: {ErrorType}; inner exception: {InnerExceptionType}",
-                            campaignId, recipient.Id, exception.GetType().Name, exception.InnerException?.GetType().Name);
+                        logger.LogWarning(exception, "SMTP delivery failed during an attempt for campaign {CampaignId}, recipient {RecipientId}.",
+                            campaignId, recipient.Id);
                     if (attempt == 0) await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
                 }
                 if (succeeded)

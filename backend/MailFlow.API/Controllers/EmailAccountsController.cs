@@ -82,6 +82,7 @@ public sealed class EmailAccountsController(
         if (!ValidEmail(request.RecipientEmail)) return BadRequest(new { message = "Geçerli bir test e-posta adresi girin." });
         var account = await db.EmailAccounts.SingleOrDefaultAsync(x => x.UserId == UserId && x.IsActive, cancellationToken);
         if (account is null) return Conflict(new { message = "Önce etkin bir SMTP hesabı yapılandırın." });
+        var stage = "TLS/TCP bağlantısı";
         try
         {
             using var client = new SmtpClient();
@@ -89,23 +90,34 @@ public sealed class EmailAccountsController(
                 configuration.GetValue("Smtp:SkipCertificateRevocationCheck", false));
             await client.ConnectAsync(account.SmtpHost, account.SmtpPort,
                 SmtpConnectionOptions.Resolve(account.SmtpPort, account.EnableSsl), cancellationToken);
-            await client.AuthenticateAsync(account.SmtpUsername, _protector.Unprotect(account.SmtpPasswordEncrypted), cancellationToken);
+            logger.LogInformation("SMTP server {Host}:{Port} offers authentication mechanisms: {Mechanisms}.",
+                account.SmtpHost, account.SmtpPort,
+                string.Join(", ", client.AuthenticationMechanisms.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+            stage = "kimlik doğrulama";
+            await SmtpConnectionOptions.AuthenticateAsync(client, account.SmtpHost, account.SmtpUsername,
+                _protector.Unprotect(account.SmtpPasswordEncrypted), cancellationToken);
             var message = new MimeMessage();
             message.From.Add(new MailboxAddress(account.SenderName, account.SenderEmail));
             message.To.Add(MailboxAddress.Parse(request.RecipientEmail));
             message.Subject = "MailFlow SMTP bağlantı testi";
             message.Body = new TextPart("plain") { Text = "MailFlow SMTP ayarlarınız çalışıyor." };
+            stage = "e-posta gönderimi";
             await MailKit.IMailTransportExtensions.SendAsync(client, message, cancellationToken);
+            stage = "bağlantıyı kapatma";
             await client.DisconnectAsync(true, cancellationToken);
             return Ok(new { message = "Test e-postası gönderildi." });
         }
-        catch (MailKit.Security.AuthenticationException)
+        catch (MailKit.Security.AuthenticationException exception)
         {
-            return BadRequest(new { message = "SMTP kimlik doğrulaması başarısız oldu. Sunucu ve giriş bilgilerini kontrol edin." });
+            logger.LogWarning(exception, "SMTP test authentication was rejected by {Host}:{Port} for {Username}. Server response: {Response}",
+                account.SmtpHost, account.SmtpPort, account.SmtpUsername, exception.Message);
+            return BadRequest(new { message = $"SMTP kimlik doğrulaması reddedildi. Sunucu yanıtı: {exception.Message}. Kullanıcı adı ({account.SmtpUsername}) ile uygulama şifresini aldığınız Google hesabının aynı olduğunu, o hesapta 2 Adımlı Doğrulama'nın açık olduğunu ve şifreyi SMTP ayarlarında yeniden kaydettiğinizi kontrol edin." });
         }
-        catch (MailKit.Net.Smtp.SmtpCommandException)
+        catch (MailKit.Net.Smtp.SmtpCommandException exception)
         {
-            return BadRequest(new { message = "SMTP sunucusu isteği reddetti. Sunucu, port ve TLS ayarlarını kontrol edin." });
+            logger.LogWarning(exception, "SMTP test command rejected during {Stage} by {Host}:{Port}; status {StatusCode}.",
+                stage, account.SmtpHost, account.SmtpPort, exception.StatusCode);
+            return BadRequest(new { message = $"SMTP sunucusu {stage} aşamasında isteği reddetti (durum: {exception.StatusCode}). Backend terminalindeki SMTP test kaydını kontrol edin." });
         }
         catch (MailKit.Security.SslHandshakeException exception)
         {
@@ -119,25 +131,34 @@ public sealed class EmailAccountsController(
         }
         catch (MailKit.Net.Smtp.SmtpProtocolException exception)
         {
-            logger.LogWarning("SMTP test protocol failed: {ExceptionType}: {ExceptionMessage}; inner exception: {InnerExceptionType}: {InnerExceptionMessage}",
-                exception.GetType().Name, exception.Message,
-                exception.InnerException?.GetType().Name, exception.InnerException?.Message);
+            logger.LogWarning(exception, "SMTP test protocol failure during {Stage} for {Host}:{Port}.",
+                stage, account.SmtpHost, account.SmtpPort);
             return BadRequest(new
             {
-                message = "SMTP TLS/protokol bağlantısı kurulamadı. 587 portunda STARTTLS kullanın; ağın Google SMTP ve sertifika iptal kontrol adreslerine erişebildiğini doğrulayın."
+                message = $"{account.SmtpHost}:{account.SmtpPort} SMTP bağlantısında {stage} aşamasında protokol hatası oluştu. Ayrıntı için backend terminalindeki SMTP test kaydını kontrol edin."
             });
         }
         catch (System.Security.Authentication.AuthenticationException)
         {
             return BadRequest(new { message = "SMTP TLS sertifikası doğrulanamadı." });
         }
-        catch (IOException)
+        catch (IOException exception)
         {
-            return BadRequest(new { message = "SMTP bağlantısı beklenmedik şekilde kesildi." });
+            logger.LogWarning(exception, "SMTP test I/O failure during {Stage} for {Host}:{Port}.",
+                stage, account.SmtpHost, account.SmtpPort);
+            return BadRequest(new
+            {
+                message = $"SMTP bağlantısı {stage} aşamasında kesildi. Bu aşama için ayrıntıyı backend terminalinde kontrol edin; ağın {account.SmtpHost}:{account.SmtpPort} TCP çıkışına izin verdiğini doğrulayın."
+            });
         }
-        catch (System.Net.Sockets.SocketException)
+        catch (System.Net.Sockets.SocketException exception)
         {
-            return BadRequest(new { message = "SMTP sunucusuna ulaşılamadı. Sunucu ve portu kontrol edin." });
+            logger.LogWarning(exception, "SMTP test socket failure during {Stage} for {Host}:{Port}.",
+                stage, account.SmtpHost, account.SmtpPort);
+            return BadRequest(new
+            {
+                message = $"SMTP sunucusuna {stage} aşamasında ulaşılamadı ({exception.SocketErrorCode}). {account.SmtpHost}:{account.SmtpPort} bağlantısını ve güvenlik duvarı kurallarını kontrol edin."
+            });
         }
         catch (Exception exception) when (exception is InvalidOperationException or CryptographicException)
         {
