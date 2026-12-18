@@ -19,6 +19,7 @@ public sealed class CampaignSender(
     MailFlowDbContext db,
     IDataProtectionProvider protection,
     IConfiguration configuration,
+    IHostEnvironment environment,
     ILogger<CampaignSender> logger)
 {
     private readonly IDataProtector _protector = protection.CreateProtector("MailFlow.EmailAccount.SmtpPassword.v1");
@@ -75,8 +76,10 @@ public sealed class CampaignSender(
                 try
                 {
                     using var client = new SmtpClient();
+                    client.CheckCertificateRevocation = !(environment.IsDevelopment() &&
+                        configuration.GetValue("Smtp:SkipCertificateRevocationCheck", false));
                     await client.ConnectAsync(account.SmtpHost, account.SmtpPort,
-                        account.EnableSsl ? SecureSocketOptions.Auto : SecureSocketOptions.None, cancellationToken);
+                        SmtpConnectionOptions.Resolve(account.SmtpPort, account.EnableSsl), cancellationToken);
                     await client.AuthenticateAsync(account.SmtpUsername, _protector.Unprotect(account.SmtpPasswordEncrypted), cancellationToken);
                     var message = new MimeMessage();
                     message.From.Add(new MailboxAddress(account.SenderName, account.SenderEmail));
@@ -101,13 +104,17 @@ public sealed class CampaignSender(
                     succeeded = true;
                 }
                 catch (Exception exception) when (exception is MailKit.Security.AuthenticationException or
+                                                   MailKit.Security.SslHandshakeException or
                                                    MailKit.Net.Smtp.SmtpCommandException or
                                                    MailKit.Net.Smtp.SmtpProtocolException or
-                                                   SocketException or IOException or System.Security.Authentication.AuthenticationException)
+                                                   SocketException or IOException or System.Security.Authentication.AuthenticationException or
+                                                   CryptographicException)
                 {
                     recipient.RetryCount++;
-                    recipient.ErrorMessage = "SMTP gönderimi başarısız oldu.";
-                    if (attempt == 1) logger.LogWarning("SMTP delivery failed for campaign {CampaignId}, recipient {RecipientId}: {ErrorType}", campaignId, recipient.Id, exception.GetType().Name);
+                    recipient.ErrorMessage = DescribeFailure(exception);
+                    if (attempt == 1)
+                        logger.LogWarning("SMTP delivery failed for campaign {CampaignId}, recipient {RecipientId}: {ErrorType}; inner exception: {InnerExceptionType}",
+                            campaignId, recipient.Id, exception.GetType().Name, exception.InnerException?.GetType().Name);
                     if (attempt == 0) await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
                 }
                 if (succeeded)
@@ -157,4 +164,16 @@ public sealed class CampaignSender(
 
     private static string Hash(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static string DescribeFailure(Exception exception) => exception switch
+    {
+        MailKit.Security.AuthenticationException => "SMTP kimlik doğrulaması başarısız. SMTP kullanıcı adıyla aynı Google hesabına ait yeni bir uygulama şifresi kullanın.",
+        MailKit.Security.SslHandshakeException => "SMTP TLS el sıkışması başarısız. Sertifika iptal kontrol adreslerine erişimi ve bilgisayarın saatini kontrol edin.",
+        MailKit.Net.Smtp.SmtpCommandException command => $"SMTP sunucusu isteği reddetti (durum: {command.StatusCode}).",
+        MailKit.Net.Smtp.SmtpProtocolException => "SMTP TLS/protokol bağlantısı kurulamadı. 587 portunda STARTTLS kullanın ve sertifika iptal kontrol erişimini doğrulayın.",
+        SocketException socket => $"SMTP sunucusuna ağ bağlantısı kurulamadı ({socket.SocketErrorCode}).",
+        System.Security.Authentication.AuthenticationException => "SMTP TLS sertifikası doğrulanamadı.",
+        IOException => "SMTP bağlantısı beklenmedik şekilde kesildi.",
+        _ => "SMTP gönderimi başarısız oldu."
+    };
 }

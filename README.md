@@ -59,7 +59,6 @@ Open Swagger at `http://localhost:5000/swagger` and health status at `http://loc
 Terminal 2:
 
 ```powershell
-Copy-Item .\frontend\.env.example .\frontend\.env
 Set-Location .\frontend
 npm install
 npm run dev
@@ -83,11 +82,15 @@ Main routes:
 - `/api/unsubscribes` — revoke a subscription with an unpredictable one-time token.
 - `/hangfire` — Hangfire dashboard, restricted to an authenticated principal.
 
-Campaigns can be saved as drafts, sent immediately, or scheduled. Hangfire stores scheduled jobs in SQL Server. Delivery only targets active, subscribed contacts in the selected group (or all eligible contacts); addresses are checked again at send time. Each recipient is attempted a maximum of twice, and results are recorded. A real SMTP connection is required before actual email can be delivered.
+Campaigns can be saved as drafts, sent immediately, or scheduled. Hangfire stores scheduled jobs in SQL Server. Delivery only targets active, subscribed contacts in the selected group (or all eligible contacts); addresses are checked again at send time. Each recipient is attempted a maximum of twice, and results are recorded. A real SMTP connection is required before actual email can be delivered. Use a group with only the intended test contact to avoid mailing every subscribed contact.
 
 ## SMTP
 
 Configure sender name/address, SMTP host, port, username, password and TLS in the authenticated SMTP settings page. The SMTP password is protected with ASP.NET Core Data Protection, never returned by the API, and can be changed without revealing the old value. Use the test-email form to send a real test message to an address you control. No SMTP account is preconfigured.
+
+For Gmail, use `smtp.gmail.com`, port `587`, TLS enabled, and the full Gmail address as both sender and SMTP username. Google may require an app password; create one only after enabling 2-Step Verification, and enter that app password in MailFlow instead of your regular Google password. Google's account policies may restrict app passwords. See [Gmail SMTP settings](https://support.google.com/mail/answer/7104828) and [Google app passwords](https://support.google.com/accounts/answer/185833).
+
+If a local Development machine cannot reach certificate revocation endpoints (CRL/OCSP), first check its clock and try another network. As a local-only diagnostic workaround, set `dotnet user-secrets set "Smtp:SkipCertificateRevocationCheck" "true" --project .\backend\MailFlow.API`. This skips only revocation-status checks; the certificate chain and hostname are still validated. Do not enable this setting in production. Remove it after testing with `dotnet user-secrets remove "Smtp:SkipCertificateRevocationCheck" --project .\backend\MailFlow.API`.
 
 For production, persist and protect ASP.NET Core Data Protection keys across restarts/deployments, restrict access to the key ring, use HTTPS, set a strong private JWT key, and configure SQL Server network and backup policies.
 

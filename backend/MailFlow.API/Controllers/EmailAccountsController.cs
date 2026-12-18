@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
 using System.Security.Claims;
 using MailFlow.DataAccess;
 using MailFlow.Entities;
+using MailFlow.API.Services;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.AspNetCore.Authorization;
@@ -15,7 +17,12 @@ public sealed record EmailAccountRequest(string SenderName, string SenderEmail, 
 public sealed record TestEmailRequest(string RecipientEmail);
 
 [ApiController, Authorize, Route("api/email-accounts")]
-public sealed class EmailAccountsController(MailFlowDbContext db, IDataProtectionProvider protection) : ControllerBase
+public sealed class EmailAccountsController(
+    MailFlowDbContext db,
+    IDataProtectionProvider protection,
+    IConfiguration configuration,
+    IHostEnvironment environment,
+    ILogger<EmailAccountsController> logger) : ControllerBase
 {
     private int UserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
     private readonly IDataProtector _protector = protection.CreateProtector("MailFlow.EmailAccount.SmtpPassword.v1");
@@ -78,7 +85,10 @@ public sealed class EmailAccountsController(MailFlowDbContext db, IDataProtectio
         try
         {
             using var client = new SmtpClient();
-            await client.ConnectAsync(account.SmtpHost, account.SmtpPort, account.EnableSsl ? SecureSocketOptions.Auto : SecureSocketOptions.None, cancellationToken);
+            client.CheckCertificateRevocation = !(environment.IsDevelopment() &&
+                configuration.GetValue("Smtp:SkipCertificateRevocationCheck", false));
+            await client.ConnectAsync(account.SmtpHost, account.SmtpPort,
+                SmtpConnectionOptions.Resolve(account.SmtpPort, account.EnableSsl), cancellationToken);
             await client.AuthenticateAsync(account.SmtpUsername, _protector.Unprotect(account.SmtpPasswordEncrypted), cancellationToken);
             var message = new MimeMessage();
             message.From.Add(new MailboxAddress(account.SenderName, account.SenderEmail));
@@ -97,9 +107,25 @@ public sealed class EmailAccountsController(MailFlowDbContext db, IDataProtectio
         {
             return BadRequest(new { message = "SMTP sunucusu isteği reddetti. Sunucu, port ve TLS ayarlarını kontrol edin." });
         }
-        catch (MailKit.Net.Smtp.SmtpProtocolException)
+        catch (MailKit.Security.SslHandshakeException exception)
         {
-            return BadRequest(new { message = "SMTP sunucusuyla güvenli bağlantı kurulamadı." });
+            logger.LogWarning("SMTP test TLS handshake failed: {ExceptionType}: {ExceptionMessage}; inner exception: {InnerExceptionType}: {InnerExceptionMessage}",
+                exception.GetType().Name, exception.Message,
+                exception.InnerException?.GetType().Name, exception.InnerException?.Message);
+            return BadRequest(new
+            {
+                message = "SMTP TLS el sıkışması başarısız oldu. 587 portunda STARTTLS kullanıldığından ve bilgisayarın sertifika iptal kontrol adreslerine erişebildiğinden emin olun."
+            });
+        }
+        catch (MailKit.Net.Smtp.SmtpProtocolException exception)
+        {
+            logger.LogWarning("SMTP test protocol failed: {ExceptionType}: {ExceptionMessage}; inner exception: {InnerExceptionType}: {InnerExceptionMessage}",
+                exception.GetType().Name, exception.Message,
+                exception.InnerException?.GetType().Name, exception.InnerException?.Message);
+            return BadRequest(new
+            {
+                message = "SMTP TLS/protokol bağlantısı kurulamadı. 587 portunda STARTTLS kullanın; ağın Google SMTP ve sertifika iptal kontrol adreslerine erişebildiğini doğrulayın."
+            });
         }
         catch (System.Security.Authentication.AuthenticationException)
         {
@@ -112,6 +138,11 @@ public sealed class EmailAccountsController(MailFlowDbContext db, IDataProtectio
         catch (System.Net.Sockets.SocketException)
         {
             return BadRequest(new { message = "SMTP sunucusuna ulaşılamadı. Sunucu ve portu kontrol edin." });
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or CryptographicException)
+        {
+            logger.LogError("SMTP test configuration failed: {ExceptionType}", exception.GetType().Name);
+            return BadRequest(new { message = "SMTP parolası çözülemedi. Parolayı SMTP ayarlarından yeniden kaydedin." });
         }
     }
 

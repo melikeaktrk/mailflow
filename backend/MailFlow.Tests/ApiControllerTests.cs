@@ -1,8 +1,10 @@
 using System.Security.Claims;
 using MailFlow.API.Controllers;
 using MailFlow.Business.Services;
+using MailFlow.API.Services;
 using MailFlow.DataAccess;
 using MailFlow.Entities;
+using MailKit.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +14,15 @@ namespace MailFlow.Tests;
 
 public sealed class ApiControllerTests
 {
+    [Theory]
+    [InlineData(587, true, SecureSocketOptions.StartTls)]
+    [InlineData(465, true, SecureSocketOptions.SslOnConnect)]
+    [InlineData(587, false, SecureSocketOptions.None)]
+    public void SmtpConnectionOptions_UsesSecureModeForConfiguredPort(int port, bool enabled, SecureSocketOptions expected)
+    {
+        Assert.Equal(expected, SmtpConnectionOptions.Resolve(port, enabled));
+    }
+
     [Fact]
     public async Task Register_HashesPasswordAndReturnsToken()
     {

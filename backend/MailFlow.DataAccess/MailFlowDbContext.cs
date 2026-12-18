@@ -1,4 +1,4 @@
-﻿using MailFlow.Entities;
+using MailFlow.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace MailFlow.DataAccess;

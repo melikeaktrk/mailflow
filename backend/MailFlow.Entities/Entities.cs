@@ -1,4 +1,4 @@
-﻿namespace MailFlow.Entities;
+namespace MailFlow.Entities;
 
 public enum CampaignStatus { Draft, Scheduled, Processing, Completed, Failed, Cancelled }
 public enum RecipientStatus { Pending, Sent, Failed, Skipped }
